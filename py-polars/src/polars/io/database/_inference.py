@@ -64,6 +64,18 @@ def dtype_from_database_typename(
     original_value = value
     value = value.upper().replace("TYPE", "")
 
+    # unwrap ClickHouse wrappers (eg: 'Nullable(Decimal(18, 4))' -> 'DECIMAL(18, 4)')
+    while m := re.fullmatch(r"(?:NULLABLE|LOWCARDINALITY)\((.+)\)", value):
+        value = m.group(1)
+
+    # a quoted type argument (eg: ClickHouse "DATETIME64(3, 'UTC')") names a time
+    # zone or an enum's values, which aren't read here: infer from the values instead
+    if "'" in value:
+        if raise_unmatched:
+            msg = f"cannot infer dtype from {original_value!r} string value"
+            raise ValueError(msg)
+        return None
+
     # extract optional type modifier (eg: 'VARCHAR(64)' -> '64')
     if re.search(r"\([\w,: ]+\)$", value):
         modifier = value[value.find("(") + 1 : -1]
@@ -157,7 +169,7 @@ def dtype_from_database_typename(
 
     # decimal dtypes
     elif (is_dec := ("DECIMAL" in value)) or ("NUMERIC" in value):
-        if "," in modifier:
+        if "," in modifier and int(modifier.split(",")[0]) <= 38:
             prec, scale = modifier.split(",")
             dtype = Decimal(int(prec), int(scale))
         else:

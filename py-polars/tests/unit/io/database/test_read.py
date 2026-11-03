@@ -1249,7 +1249,12 @@ def test_read_database_exceptions(
     execute_options: dict[str, Any] | None,
     pre_execution_query: str | list[str] | None,
     kwargs: dict[str, Any] | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # ignore ADBC drivers installed on this machine (e.g. with `dbc`)
+    monkeypatch.setattr(
+        "polars.io.database._utils._find_installed_adbc_driver", lambda _: None
+    )
     if read_method == "read_database_uri":
         conn = f"{protocol}://test" if isinstance(protocol, str) else protocol
         params = {
@@ -1457,3 +1462,28 @@ def test_read_database_duckdb_uses_arrow(monkeypatch: pytest.MonkeyPatch) -> Non
             pl.read_database(
                 "SELECT CAST('x' AS INTEGER)", conn, iter_batches=True, batch_size=2
             )
+
+
+@pytest.mark.parametrize(
+    ("driver_name", "uri", "expected"),
+    [
+        ("duckdb", "/data/my%20db.duckdb", {"path": "/data/my db.duckdb"}),
+        ("duckdb", "", {"path": ":memory:"}),
+        (
+            "clickhouse",
+            "clickhouse://us%40er:p%3Aw@h:8123/db?secure=1&x=2",
+            {
+                "uri": "https://h:8123/?database=db&x=2",
+                "username": "us@er",
+                "password": "p:w",
+            },
+        ),
+        ("postgresql", "postgresql://h/db", {"uri": "postgresql://h/db"}),
+    ],
+)
+def test_adbc_manifest_driver_options(
+    driver_name: str, uri: str, expected: dict[str, str]
+) -> None:
+    from polars.io.database._utils import _adbc_db_kwargs
+
+    assert _adbc_db_kwargs(driver_name, uri) == expected

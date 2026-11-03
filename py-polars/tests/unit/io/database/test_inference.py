@@ -106,6 +106,23 @@ def test_dtype_inference_from_invalid_string(value: str) -> None:
     assert inferred_dtype is None
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        # a quoted time zone isn't read: the values' own zone is used
+        "Nullable(DateTime64(3, 'UTC'))",
+        "Nullable(DateTime('Asia/Tokyo'))",
+        "DateTime64(6, 'Europe/Amsterdam')",
+        "Enum8('a' = 1, 'b' = 2)",
+        # wider than a Polars Decimal
+        "Nullable(Decimal(76, 10))",
+    ],
+)
+def test_dtype_inference_clickhouse_falls_back_to_values(value: str) -> None:
+    dtype = dtype_from_database_typename(value=value, raise_unmatched=False)
+    assert dtype is None or dtype is pl.Decimal
+
+
 def test_infer_schema_length(tmp_sqlite_inference_db: Path) -> None:
     # note: first row of this test database contains only NULL values
     with closing(sqlite3.connect(tmp_sqlite_inference_db)) as conn:
