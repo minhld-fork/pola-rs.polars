@@ -3,9 +3,12 @@ use std::iter::FlatMap;
 
 use polars_core::prelude::*;
 use polars_utils::format_pl_smallstr;
+use polars_utils::idx_vec::UnitVec;
 
 use self::visitor::{AexprNode, RewritingVisitor, TreeWalker};
 use crate::constants::get_len_name;
+#[cfg(feature = "dtype-struct")]
+use crate::plans::conversion::field_path_names;
 use crate::prelude::*;
 
 /// Utility to write comma delimited strings
@@ -139,6 +142,10 @@ pub fn expr_output_name(expr: &Expr) -> PolarsResult<PlSmallStr> {
             Expr::RenameAlias { expr, function } => return function.call(&expr_output_name(expr)?),
             Expr::Len => return Ok(get_len_name()),
             Expr::Literal(val) => return Ok(val.output_column_name()),
+            #[cfg(feature = "dtype-struct")]
+            Expr::Field(names) if names.len() == 1 => return Ok(field_path_names(&names[0]).0),
+            #[cfg(feature = "dtype-struct")]
+            Expr::Field(_) => break,
 
             #[cfg(feature = "dtype-struct")]
             Expr::Function {
@@ -181,7 +188,33 @@ pub fn expr_output_name(expr: &Expr) -> PolarsResult<PlSmallStr> {
 
 #[allow(clippy::type_complexity)]
 pub fn expr_to_leaf_column_names_iter(expr: &Expr) -> impl Iterator<Item = PlSmallStr> + '_ {
-    expr_to_leaf_column_exprs_iter(expr).flat_map(|e| expr_to_leaf_column_name(e).ok())
+    let mut names = Vec::new();
+    // The flag is set inside the evaluation of `struct.with_fields`, where `pl.field` refers to a
+    // field of the struct rather than to a column.
+    let mut stack = vec![(expr, false)];
+    let mut children = UnitVec::new();
+    while let Some((e, in_struct_eval)) = stack.pop() {
+        match e {
+            Expr::Column(name) => names.push(name.clone()),
+            #[cfg(feature = "dtype-struct")]
+            Expr::Field(fields) if !in_struct_eval => {
+                names.extend(fields.iter().map(|f| field_path_names(f).1))
+            },
+            #[cfg(feature = "dtype-struct")]
+            Expr::StructEval {
+                expr, evaluation, ..
+            } => {
+                stack.extend(evaluation.iter().rev().map(|e| (e, true)));
+                stack.push((expr.as_ref(), in_struct_eval));
+                continue;
+            },
+            _ => {},
+        }
+        e.nodes(&mut children);
+        stack.extend(children.iter().map(|e| (*e, in_struct_eval)));
+        children.clear();
+    }
+    names.into_iter()
 }
 
 /// This should gradually replace expr_to_root_column as this will get all names in the tree.

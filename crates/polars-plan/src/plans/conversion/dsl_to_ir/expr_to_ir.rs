@@ -656,18 +656,14 @@ pub(super) fn to_aexpr_impl(
             );
             let name = &name[0];
 
-            let Some(with_fields) = &ctx.with_fields else {
-                polars_bail!(InvalidOperation: "`pl.field()` called outside of struct context");
-            };
-
-            if !with_fields.contains(name) {
-                polars_bail!(
-                    InvalidOperation: "field `{name}` does not exist on struct with fields {:?}",
-                    with_fields.iter_names_cloned().collect::<Vec<_>>().as_slice()
-                );
+            match &ctx.with_fields {
+                Some(with_fields) if with_fields.contains(name) => {
+                    (AExpr::StructField(name.clone()), name.clone())
+                },
+                // Not an exact field name: resolve it as a path, at the top level relative to the
+                // input columns.
+                _ => return recurse!(super::field_path::field_path_to_expr(name, ctx)?),
             }
-
-            (AExpr::StructField(name.clone()), name.clone())
         },
 
         e @ Expr::SubPlan { .. } | e @ Expr::Selector(_) => {

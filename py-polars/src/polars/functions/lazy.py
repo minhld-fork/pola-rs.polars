@@ -56,12 +56,33 @@ if TYPE_CHECKING:
 
 def field(name: str | list[str]) -> Expr:
     """
-    Select a field in the current `struct.with_fields` scope.
+    Select a (nested) field, by name or by path.
+
+    Inside `struct.with_fields`, the first segment of the path is a field of the struct
+    in scope. Elsewhere it is a column, so `pl.field("a.b.c")` is the same as
+    `pl.col("a").struct.field("b").struct.field("c")`.
+
+    A path is made of these steps:
+
+    - `.name`: the field `name` of a struct.
+    - `[i]`: the element at index `i` of a list or array (negative indices count from
+      the end), as `list.get(i)` / `arr.get(i)`. An out-of-bounds index raises an
+      error.
+    - `[]`: explode a list or array, as `list.explode()` / `arr.explode()`. This changes
+      the number of rows, so it usually fails in `with_columns` or `filter`, and is
+      rejected inside `struct.with_fields`.
+
+    A name containing `.`, `[`, `]` or a backtick can be quoted with backticks, with a
+    doubled backtick for a literal one: ``pl.field("`x.y`.z")`` is the field `z` of
+    the column `x.y`. If the whole string is the exact name of a column (or of a field
+    inside `struct.with_fields`), it is used as that name and not parsed as a path.
+
+    The output name is the last field of the path (as with `struct.field`).
 
     Parameters
     ----------
     name
-        Name of the field(s) to select.
+        Name or path of the field(s) to select. A list selects several fields.
 
     Examples
     --------
@@ -76,6 +97,55 @@ def field(name: str | list[str]) -> Expr:
     │ {25,2}    │
     │ {9,4}     │
     └───────────┘
+
+    Select nested fields and list elements by path.
+
+    >>> df = pl.DataFrame(
+    ...     {
+    ...         "a": [
+    ...             {"b": {"c": 1}, "l": [10, 20]},
+    ...             {"b": {"c": 2}, "l": [30, 40]},
+    ...         ]
+    ...     }
+    ... )
+    >>> df.select(pl.field("a.b.c"), pl.field("a.l[-1]"))
+    shape: (2, 2)
+    ┌─────┬─────┐
+    │ c   ┆ l   │
+    │ --- ┆ --- │
+    │ i64 ┆ i64 │
+    ╞═════╪═════╡
+    │ 1   ┆ 20  │
+    │ 2   ┆ 40  │
+    └─────┴─────┘
+
+    Explode a list on the way.
+
+    >>> df.select(pl.field("a.l[]"))
+    shape: (4, 1)
+    ┌─────┐
+    │ l   │
+    │ --- │
+    │ i64 │
+    ╞═════╡
+    │ 10  │
+    │ 20  │
+    │ 30  │
+    │ 40  │
+    └─────┘
+
+    Paths also descend from a field inside `struct.with_fields`.
+
+    >>> df.select(pl.col("a").struct.with_fields(pl.field("b.c").alias("c")))
+    shape: (2, 1)
+    ┌──────────────────┐
+    │ a                │
+    │ ---              │
+    │ struct[3]        │
+    ╞══════════════════╡
+    │ {{1},[10, 20],1} │
+    │ {{2},[30, 40],2} │
+    └──────────────────┘
     """
     if isinstance(name, str):
         name = [name]
